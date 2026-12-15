@@ -1,7 +1,7 @@
 # Standalone Servers
 
 Most vLLM-Omni endpoints run on the unified server started with
-`vllm serve <model> --omni`. Two standalone entrypoints provide separate
+`vllm serve <model> --omni`. Standalone entrypoints provide separate
 user-facing server processes; their routes are not added to the unified API
 server.
 
@@ -9,6 +9,7 @@ server.
 | --- | --- | --- |
 | JoyVL interaction server | HTTP | Adds state, memory, proactive decisions, and delegation in front of a separate OpenAI-compatible model backend |
 | Mage-VL server | WebSocket | Runs codec-window input and proactive gate evaluation against a Transformers backend |
+| [SherryOmni](../../examples/online_serving/sherry_omni/README.md) | WebRTC data channel or WebSocket | Interruptible English and Spanish voice turns with resident Qwen4 GGUF and Qwen3-TTS |
 
 PersonaPlex no longer ships a standalone compatibility server: it is served
 through the unified duplex path (`vllm_omni/deploy/personaplex.yaml`) over

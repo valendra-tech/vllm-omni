@@ -1,0 +1,155 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SherryOmni · Live voice</title>
+<style>
+body { background:#112820; color:#f8f6e8; font:17px/1.5 system-ui; margin:9vh auto; max-width:700px; padding:24px }
+h1 { font-size:clamp(2rem,8vw,4rem); letter-spacing:-.06em; margin:0 }
+small,output { color:#b0d8c6 }
+fieldset { display:flex; flex-wrap:wrap; gap:18px; border:none; padding:0; margin:28px 0 }
+select,button { display:block; font:inherit; padding:10px 16px; border:0; border-radius:12px; margin:6px 0 }
+button { display:inline-block; background:#b8f098; color:#112820; cursor:pointer }
+button:disabled { opacity:.4 }
+article { background:#203c32; border-radius:16px; margin:22px 0; padding:20px; min-height:100px; overflow-wrap:anywhere }
+</style>
+<main>
+<small>QWEN4 · LIVE SPEECH</small>
+<h1>SherryOmni</h1>
+<p>Speak naturally. Pause to get a reply or start talking again to interrupt.</p>
+<fieldset id="settings">
+<label>Language<select id="lang"><option value="es">Español</option><option value="en">English</option></select></label>
+<label>Thinking<select id="thinking"><option>off</option><option>auto</option><option>low</option><option>high</option></select></label>
+<label>Connection<select id="transport"><option value="rtc">WebRTC</option><option value="ws">WebSocket / SSH</option></select></label>
+</fieldset>
+<button id="toggle">Start microphone</button>
+<button id="cancel" disabled>Interrupt</button>
+<article id="text" aria-live="polite"></article>
+<output id="status">Disconnected</output>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let session;
+function clear(s) {
+  for (const clip of s.playing) clip.stop();
+  s.playing.clear();
+  s.next = 0;
+}
+function stop(s, message) {
+  if (s !== session) return;
+  session = null;
+  clearInterval(s.ping);
+  clearTimeout(s.timer);
+  clear(s);
+  s.stream?.getTracks().forEach(t => t.stop());
+  s.peer?.close();
+  s.ws?.close();
+  s.ctx.close();
+  $('settings').disabled = false;
+  $('cancel').disabled = true;
+  $('toggle').textContent = 'Start microphone';
+  $('status').textContent = message;
+}
+function incoming(s, data) {
+  if (session !== s) return;
+  if (typeof data === 'string') {
+    const {type,value} = JSON.parse(data);
+    if (type === 'clear') {
+      clear(s);
+      $('text').textContent = '';
+      $('status').textContent = 'Listening…';
+    }
+    if (type === 'text') $('text').textContent += value;
+    if (type === 'error') $('status').textContent = value;
+    if (type === 'first_pcm_ms') $('status').textContent = `First audio after commit: ${value} ms`;
+    return;
+  }
+  const pcm = new Int16Array(data);
+  const buffer = s.ctx.createBuffer(1, pcm.length, 24000);
+  buffer.copyToChannel(Float32Array.from(pcm, n => n / 32768), 0);
+  const clip = s.ctx.createBufferSource();
+  clip.buffer = buffer;
+  clip.connect(s.ctx.destination);
+  s.next = Math.max(s.ctx.currentTime + 0.035, s.next);
+  clip.start(s.next);
+  s.next += buffer.duration;
+  s.playing.add(clip);
+  clip.onended = () => s.playing.delete(clip);
+}
+const processor = `
+class Packetizer extends AudioWorkletProcessor {
+  constructor() { super(); this.samples = new Int16Array(320); this.offset = 0; }
+  process(inputs) {
+    for (const x of inputs[0][0] || []) {
+      this.samples[this.offset++] = Math.max(-1, Math.min(1, x)) * 32767;
+      if (this.offset === 320) {
+        this.port.postMessage(this.samples.buffer);
+        this.offset = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('packetizer', Packetizer);`;
+function ready(s, pipe) {
+  if (session !== s) return;
+  clearTimeout(s.timer);
+  s.pipe = pipe;
+  pipe.binaryType = 'arraybuffer';
+  pipe.onmessage = event => incoming(s, event.data);
+  pipe.onclose = () => stop(s, 'Disconnected');
+  $('cancel').disabled = false;
+  $('status').textContent = 'Listening…';
+  s.node.port.onmessage = event => {
+    if (session !== s) return;
+    if (pipe.bufferedAmount > 64000) return stop(s, 'Connection too slow');
+    pipe.send(event.data);
+  };
+}
+async function connect(s) {
+  await s.ctx.resume();
+  const url = URL.createObjectURL(new Blob([processor], {type:'text/javascript'}));
+  try { await s.ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+  s.stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+  if (session !== s) return s.stream.getTracks().forEach(t => t.stop());
+  s.node = new AudioWorkletNode(s.ctx, 'packetizer', {numberOfOutputs:0});
+  s.ctx.createMediaStreamSource(s.stream).connect(s.node);
+  const transport = $('transport').value;
+  const params = new URLSearchParams({language:$('lang').value,thinking:$('thinking').value,transport});
+  const ws = s.ws = new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/sherry?${params}`);
+  ws.onclose = () => stop(s,'Disconnected or server busy');
+  s.timer = setTimeout(() => stop(s,'Connection timed out. Try WebSocket / SSH.'),15000);
+  if (transport === 'ws') {
+    ws.onopen = () => ready(s,ws);
+    return;
+  }
+  const peer = s.peer = new RTCPeerConnection({iceServers:[]});
+  const ch = peer.createDataChannel('sherry',{ordered:true});
+  ch.onopen = () => ready(s,ch);
+  ws.onmessage = e => peer.setRemoteDescription(JSON.parse(e.data)).catch(err => stop(s,err.message));
+  ws.onopen = async () => {
+    try {
+      await peer.setLocalDescription(await peer.createOffer());
+      if (peer.iceGatheringState !== 'complete') await new Promise(resolve => {
+        peer.onicegatheringstatechange = () => { if (peer.iceGatheringState === 'complete') resolve(); };
+      });
+      if (session !== s) return;
+      ws.send(JSON.stringify(peer.localDescription));
+      s.ping = setInterval(() => ws.send('ping'),30000);
+    } catch (err) { stop(s,err.message); }
+  };
+}
+$('toggle').onclick = () => {
+  if (session) return stop(session,'Disconnected');
+  const s = session = {ctx:new AudioContext({sampleRate:16000}),playing:new Set(),next:0};
+  $('toggle').textContent = 'Disconnect';
+  $('settings').disabled = true;
+  $('status').textContent = 'Connecting…';
+  connect(s).catch(err => stop(s,err.message));
+};
+$('cancel').onclick = () => { clear(session); session.pipe.send('cancel'); };
+window.onpagehide = () => { if (session) stop(session,'Disconnected'); };
+</script>
+</html>
