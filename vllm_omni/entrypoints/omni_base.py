@@ -115,13 +115,19 @@ def omni_snapshot_download(model_id: str, *, revision: str | None = None) -> str
         pass
 
     try:
-        download_weights_from_hf_specific(
+        snapshot_dir = download_weights_from_hf_specific(
             model_name_or_path=model_id,
             cache_dir=None,
             allow_patterns=["*"],
             revision=revision,
             require_all=True,
         )
+        # SherryOmni's two stages also open nested configs and tokenizers.
+        # Pass both the resolved commit directory, including for non-main revisions.
+        from vllm_omni.model_executor.models.sherry_omni import is_sherry_snapshot
+
+        if is_sherry_snapshot(snapshot_dir):
+            return snapshot_dir
     except huggingface_hub.errors.GatedRepoError:
         raise ValueError(
             f"Access to model '{model_id}' is restricted. "

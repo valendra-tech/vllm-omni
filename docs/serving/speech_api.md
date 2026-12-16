@@ -20,6 +20,9 @@ See the [Supported Models](#supported-models) section below for the full list, i
 
 Each server instance runs a single model (specified at startup via `vllm serve <model> --omni`).
 
+For interruptible Spanish and English speech-to-speech with a single Qwen4-based
+checkpoint, see [SherryOmni](sherry_omni.md).
+
 ## Quick Start
 
 ### Start the Server

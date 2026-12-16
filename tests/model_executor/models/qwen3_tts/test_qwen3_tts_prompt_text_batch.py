@@ -108,6 +108,61 @@ def _prompt_builder() -> Qwen3TTSPromptEmbedsBuilder:
 
 
 @pytest.mark.cpu
+def test_sherry_prompt_matches_talker_after_metadata_transport():
+    from vllm_omni.data_entry_keys import deserialize_payload, serialize_payload
+    from vllm_omni.entrypoints.openai.sherry_runtime import voice_prompt
+    from vllm_omni.model_executor.models.qwen3_tts.prompt_embeds_builder import check_text_prompt
+    from vllm_omni.model_executor.models.qwen3_tts.soft_tokens import SOFT_TOKENS
+
+    builder = _prompt_builder()
+    # Real template IDs, tiny output width.
+    builder._text_embedding = torch.nn.Embedding(151936, 4)
+    config = builder._config
+    config.talker_config = builder._talker_config
+    config.talker_config.text_vocab_size = builder._text_embedding.num_embeddings
+    config.assistant_token_id = 77091
+    rows = [[16, 20, 0.1], [20, 40, 0.02]]
+    prompt = voice_prompt(rows, "en", "vivian", config)
+    check_text_prompt(prompt, [])
+    info = deserialize_payload(serialize_payload(prompt["additional_information"]))
+    assert info[SOFT_TOKENS] == rows
+    assert "text" not in info
+    assert info[PRECOMPUTED_TEXT_IDS_KEY][0][3:-5] == [16, 20]
+    result = builder.build_prompt_embeds(task_type="CustomVoice", info_dict=info)[0]
+    assert len(result) == len(prompt["prompt_token_ids"])
+
+
+@pytest.mark.cpu
+def test_soft_voice_bypasses_cached_discrete_rows():
+    from vllm_omni.model_executor.models.qwen3_tts.prompt_embeds_builder import check_text_prompt
+    from vllm_omni.model_executor.models.qwen3_tts.soft_tokens import SOFT_TOKENS
+
+    builder = _prompt_builder()
+    ids = list(range(10))
+    plain = {
+        "req_id": "test",
+        "task_type": ["CustomVoice"],
+        "non_streaming_mode": [True],
+        "speaker": ["Vivian"],
+        PRECOMPUTED_TEXT_IDS_KEY: [ids],
+    }
+    reference = builder.build_prompt_embeds(task_type="CustomVoice", info_dict=dict(plain))[0]
+    builder._projected_text_table = builder._text_projection(builder._text_embedding.weight)
+    assert builder.custom_voice_prompt_rows(plain) is not None
+    soft = {**plain, SOFT_TOKENS: [[3, 5, 0.1], [4, 6, 0.0]]}
+    check_text_prompt({"additional_information": soft}, [])
+    builder.preprocess_infos_batch(req_infos=[soft], device=torch.device("cpu"))
+    assert not builder._batched_text_embeds
+    assert builder.custom_voice_prompt_rows(soft) is None
+    result = builder.build_prompt_embeds(task_type="CustomVoice", info_dict=dict(soft))[0]
+    assert not torch.equal(result[-4], reference[-4])
+    torch.testing.assert_close(result[:-4], reference[:-4])
+    torch.testing.assert_close(result[-3:], reference[-3:])
+    with pytest.raises(ValueError, match="count"):
+        check_text_prompt({"additional_information": {**soft, SOFT_TOKENS: soft[SOFT_TOKENS][:1]}}, [])
+
+
+@pytest.mark.cpu
 def test_precomputed_text_ids_skip_tokenizer_load(mocker):
     builder = _prompt_builder()
     builder._text_tokenizer = None

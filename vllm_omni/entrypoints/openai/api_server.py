@@ -298,6 +298,9 @@ async def omni_run_server(args, **uvicorn_kwargs) -> None:
     # Add process-specific prefix to stdout and stderr.
     decorate_logs("APIServer", skip_if_decorated=True)
 
+    from vllm_omni.entrypoints.openai.sherry_runtime import configure_listener
+
+    configure_listener(args)
     listen_address, sock = setup_openai_server(args, reuse_port=False)
 
     # Unified use of omni_run_server_worker, AsyncOmni automatically handles LLM and Diffusion models
@@ -503,6 +506,15 @@ async def omni_run_server_worker(
         _register_omni_exception_handlers(app)
 
         await omni_init_app_state(engine_client, app.state, args)
+
+        frontend_config = getattr(getattr(engine_client, "model_config", None), "hf_config", None)
+        if getattr(frontend_config, "model_type", None) == "sherry_omni":
+            from vllm_omni.entrypoints.openai.sherry_omni import register_routes as register_sherry_routes
+            from vllm_omni.entrypoints.openai.sherry_runtime import runtime as sherry_runtime
+            from vllm_omni.entrypoints.openai.sherry_runtime import validate_frontend
+
+            validate_frontend(args, api_server_count, engine_client.stage_configs[0].runtime_config.num_replicas)
+            register_sherry_routes(app, sherry_runtime(app.state.openai_serving_speech))
 
         # Complete the configured video request before serve_http can expose
         # /health or admit user traffic. Failure unwinds the engine context.

@@ -165,6 +165,11 @@ _OMNI_MODELS = {
         "mammoth_moda2",
         "MammothModa2ForConditionalGeneration",
     ),
+    "SherryOmniForConditionalGeneration": (
+        "sherry_omni",
+        "model",
+        "SherryOmniForConditionalGeneration",
+    ),
     "Qwen3TTSForConditionalGeneration": (
         "qwen3_tts",
         "qwen3_tts_talker",

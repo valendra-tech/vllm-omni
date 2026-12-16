@@ -841,6 +841,10 @@ class OmniGPUWorkerBase(GPUWorker):
             tid = task.task_id if hasattr(task, "task_id") else "unknown"
             return OmniACK(task_id=tid, status="ERROR", error_msg=str(e))
 
+    def sherry_step(self, turn_id: str, pcm: bytes, language: str, followup: bool) -> dict:
+        """Advance one bounded acoustic turn on the resident stage-zero model."""
+        return self.model_runner.get_model().sherry_step(turn_id, pcm, language, followup)
+
     def encoder_loaded(self) -> bool:
         """Check if encoder weights are loaded in the model.
 

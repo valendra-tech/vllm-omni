@@ -46,6 +46,7 @@ from vllm_omni.core.sched.utils import streaming_update_replaces_prompt
 from vllm_omni.utils.audio import mel_filter_bank
 from vllm_omni.utils.device_copy import index_to_device, to_device_nonblocking
 
+from .soft_tokens import SOFT_TOKENS, mix_embeddings, validate_rows
 from .text_lead import TEXT_LEAD_KEY, TextLeadError, lead_layout, non_streaming_mode, text_lead, text_lead_error
 
 if TYPE_CHECKING:
@@ -198,6 +199,8 @@ def check_text_update(prompt: Any, sampling_params_list: Sequence[Any]) -> Any:
         if not isinstance(item, dict):
             continue
         buffer = item.get("model_intermediate_buffer")
+        if isinstance(buffer, dict) and SOFT_TOKENS in buffer:
+            raise ValueError("Soft tokens require a complete CustomVoice prompt")
         if streaming_update_replaces_prompt((buffer, item.get("additional_information"))):
             check_text_prompt(item, sampling_params_list)
         elif isinstance(buffer, dict):
@@ -266,6 +269,16 @@ def check_text_prompt(prompt: Any, sampling_params_list: Sequence[Any]) -> Any:
             raise ValueError(_TEXT_ERROR)
         for view in views:
             _check_text_lead(view)
+            if SOFT_TOKENS in view:
+                if (
+                    first_value(view.get("task_type")) != "CustomVoice"
+                    or first_value(view.get("non_streaming_mode")) is not True
+                    or "input_stream" in view
+                    or buffer
+                ):
+                    raise ValueError("Soft tokens require a complete CustomVoice prompt")
+                # Only ordinary Qwen3-TTS byte-level BPE IDs, below the special tokens.
+                validate_rows(view[SOFT_TOKENS], _precomputed_num_text_ids(view) or 0, 151643)
     return prompt
 
 
@@ -568,7 +581,7 @@ class Qwen3TTSPromptEmbedsBuilder:
         Only for plain text with no instruct, where the prompt is the cached
         pieces around the projected text.
         """
-        if not isinstance(text, str) or text[:1].isspace():
+        if SOFT_TOKENS in info_dict or not isinstance(text, str) or text[:1].isspace():
             return None
         instruct = (info_dict.get("instruct") or [""])[0]
         if isinstance(instruct, str) and instruct.strip():
@@ -1255,6 +1268,9 @@ class Qwen3TTSPromptEmbedsBuilder:
         """
         items: list[tuple[dict[str, Any], str, np.ndarray]] = []
         for info_dict in req_infos:
+            if SOFT_TOKENS in info_dict:
+                # The discrete row cache cannot represent mixtures of embeddings.
+                continue
             req_id = info_dict.get("req_id")
             if not isinstance(req_id, str) or not self._needs_initial_prompt_preprocess(info_dict):
                 continue
@@ -1848,7 +1864,11 @@ class Qwen3TTSPromptEmbedsBuilder:
 
             if non_streaming_mode:
                 text_all = self._batched_text_embeds.pop(str(info_dict.get("req_id")), None)
-                if text_all is None:
+                if SOFT_TOKENS in info_dict:
+                    text_all = text_projection(
+                        mix_embeddings(text_embedding, info_dict[SOFT_TOKENS], assistant_text_ids(input_ids).shape[1])
+                    )
+                elif text_all is None:
                     text_all = text_projection(text_embedding(assistant_text_ids(input_ids)))
                 # (text + eos) + pad row, with the constant eos row added once per speaker.
                 talker_prompt = torch.cat([talker_prompt, text_all + pad_row, eos_row, tail], dim=1)

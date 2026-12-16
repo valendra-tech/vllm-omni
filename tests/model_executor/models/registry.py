@@ -156,6 +156,12 @@ _OMNI_EXAMPLE_MODELS: dict[str, _OmniExamplesInfo] = {
         default="Qwen/Qwen3-Omni-30B-A3B-Instruct",
         model_stage="code2wav",
     ),
+    "SherryOmniForConditionalGeneration": _OmniExamplesInfo(
+        default="valendra-tech/sherryomni-0.1",
+        model_stage="qwen3_tts",
+        min_transformers_version="5.22.0",
+        is_available_online=False,
+    ),
     # ---- Qwen3-TTS ----
     "Qwen3TTSForConditionalGeneration": _OmniExamplesInfo(
         default="Qwen/Qwen3-TTS",

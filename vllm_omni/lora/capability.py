@@ -682,6 +682,7 @@ AR_MERGED_LORA_REGISTRY: dict[str, MergedLoRARegistryEntry] = {
     "Qwen3TTSCode2Wav": _not_capable(_NON_LLM_STAGE),
     "Qwen3TTSForConditionalGeneration": _not_capable(_PENDING_AR_MAPPING),
     "Qwen3TTSTalkerForConditionalGeneration": _not_capable(_PENDING_AR_MAPPING),
+    "SherryOmniForConditionalGeneration": _not_capable(_PENDING_AR_MAPPING),
     "StepAudio2ForCausalLM": _not_capable(_PENDING_AR_MAPPING),
     "StepAudio2ForConditionalGeneration": _not_capable(_PENDING_AR_MAPPING),
     "StepAudio2ThinkerForConditionalGeneration": _not_capable(_PENDING_AR_MAPPING),
