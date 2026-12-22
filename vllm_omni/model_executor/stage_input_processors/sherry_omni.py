@@ -105,5 +105,10 @@ def thinker2talker_async_chunk(transfer_manager, multimodal_output, request, is_
             transfer_manager.request_payload.pop(rid, None)
 
 
+# MRV2 must dispatch every sampled step, including steps without hidden-state
+# payloads, and keep the prompt and answer IDs after the first voice chunk.
+setattr(thinker2talker_async_chunk, "_requires_full_token_history", True)
+
+
 def thinker2talker_full_payload(transfer_manager, pooling_output, request):
     return to_dict(_handoff(transfer_manager, request, True, SpeechPrefix()))

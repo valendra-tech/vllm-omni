@@ -142,8 +142,9 @@ def test_audio_placeholder_lengths():
 
 
 def test_hidden_reasoning_at_prompt_boundary():
-    from vllm_omni.model_executor.stage_input_processors.sherry_omni import answer_text
+    from vllm_omni.model_executor.stage_input_processors.sherry_omni import answer_text, thinker2talker_async_chunk
 
+    assert getattr(thinker2talker_async_chunk, "_requires_full_token_history", False)
     assert answer_text("assistant\n<think>", "private") == "<think>private"
     assert answer_text("assistant\n<think></think>", "Hola<|im_end|>") == "Hola"
     assert answer_text("assistant\n<think>", "private</think>Hola") == "<think>private</think>Hola"
