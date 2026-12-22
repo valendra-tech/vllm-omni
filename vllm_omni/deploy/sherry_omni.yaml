@@ -3,24 +3,30 @@ base_config: qwen3_omni_moe.yaml
 stages:
   - stage_id: 0
     devices: "0"
-    gpu_memory_utilization: 0.81
+    gpu_memory_utilization: 0.765
     max_model_len: 32768
     max_num_seqs: 2
     max_num_batched_tokens: 2048
     enforce_eager: true
     trust_remote_code: false
     engine_extras:
+      # 2 GiB covers two 32K contexts without taking the speech stages' memory.
+      kv_cache_memory_bytes: 2147483648
       engram_config:
         cpu_offload: true
   - stage_id: 1
     devices: "0"
-    max_model_len: 32768
-    gpu_memory_utilization: 0.12
+    # Speech stages consume connector payloads, never raw media.
+    limit_mm_per_prompt: {audio: 0, image: 0, video: 0}
+    max_model_len: 8192
+    max_num_batched_tokens: 2048
+    gpu_memory_utilization: 0.092
     max_num_seqs: 2
     enforce_eager: true
     trust_remote_code: false
   - stage_id: 2
     devices: "0"
+    limit_mm_per_prompt: {audio: 0, image: 0, video: 0}
     # Codec decoding does not use Qwen4's million-position text context.
     max_model_len: 65536
     gpu_memory_utilization: 0.05

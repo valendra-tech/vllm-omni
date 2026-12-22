@@ -208,6 +208,11 @@ def test_native_engram_offload_reaches_only_thinker(tmp_path):
     )
     args = [_project_omni_stage_engine_args(stage) for stage in cfg.stage_configs]
     assert [stage.get("engram_config") for stage in args] == [{"cpu_offload": True}, None, None]
+    assert args[0]["max_model_len"] == 32768
+    assert args[0]["max_num_seqs"] == 2
+    assert args[0]["kv_cache_memory_bytes"] == 2 * 1024**3
+    for downstream in args[1:]:
+        assert downstream["limit_mm_per_prompt"] == {"audio": 0, "image": 0, "video": 0}
     assert args[2]["max_model_len"] <= args[2]["max_num_batched_tokens"]
 
 
