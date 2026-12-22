@@ -12,8 +12,6 @@ stages:
     engine_extras:
       # 1792 MiB for two 32K contexts on the single-GPU profile.
       kv_cache_memory_bytes: 1879048192
-      engram_config:
-        cpu_offload: true
   - stage_id: 1
     devices: "0"
     # Speech stages consume connector payloads, never raw media.

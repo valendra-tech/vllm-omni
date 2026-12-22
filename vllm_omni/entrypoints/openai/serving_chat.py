@@ -770,6 +770,12 @@ class OmniOpenAIServingChat(OpenAIServingChat, AudioMixin):
                     tokenizer,
                     chat_template_kwargs=chat_template_kwargs,  # type: ignore[call-arg]
                 )
+            elif self._chat_model_type() == "sherry_omni":
+                from vllm_omni.model_executor.models.sherry_omni.speech import reasoning_parser_for_chat
+
+                reasoning_parser = reasoning_parser_for_chat(
+                    tokenizer, request, self._effective_chat_template_kwargs(request)
+                )
 
             tool_parser = self.parser_cls.tool_parser_cls if self.parser_cls is not None else None
 
@@ -1271,7 +1277,7 @@ class OmniOpenAIServingChat(OpenAIServingChat, AudioMixin):
         await self._attach_minicpmo45_reference_audio(engine_prompt, request)
         await self._attach_ming3_reference_audio(engine_prompt, request)
 
-        normalized = chat_speaker(request, self._get_supported_speakers())
+        normalized = chat_speaker(request, self._get_supported_speakers(), model_type=self._chat_model_type())
         if normalized is not None:
             set_prompt_speaker(engine_prompt, normalized)
 
@@ -1598,6 +1604,10 @@ class OmniOpenAIServingChat(OpenAIServingChat, AudioMixin):
         "presence_penalty",
         "n",
     }
+
+    def _chat_model_type(self) -> str | None:
+        config = getattr(getattr(self, "model_config", None), "hf_config", None)
+        return getattr(config, "model_type", None)
 
     def _request_sampling_overrides(self, request: ChatCompletionRequest) -> dict[str, Any]:
         """Select explicit request values without introducing protocol defaults."""

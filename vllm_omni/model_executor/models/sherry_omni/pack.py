@@ -20,20 +20,25 @@ VOICES = ("Dave", "Alba", "Bruno", "Clara", "Mateo", "Piper")
 
 CHAT_TEMPLATE = r"""
 {%- set effort = reasoning_effort | default('off', true) -%}
+{%- if effort == 'none' -%}{%- set effort = 'off' -%}{%- endif -%}
 {%- if effort not in ['off', 'low', 'high', 'xhigh'] -%}
     {{- raise_exception('Unsupported Qwen4 reasoning effort') -}}
 {%- endif -%}
 {{- '<|im_start|>system\nReasoning effort is set to ' + effort + '.<|im_end|>\n' -}}
 {%- for message in messages -%}
     {{- '<|im_start|>' + message.role + '\n' -}}
-    {%- if message.content is string -%}
-        {{- message.content.split('</think>')[-1] if message.role == 'assistant' else message.content -}}
+    {%- if message.role == 'assistant' -%}
+        {%- set reply = message.content if message.content is string else
+            message.content | selectattr('type','equalto','text') | map(attribute='text') | join -%}
+        {{- reply.split('</think>')[-1].split('<think>')[0] -}}
+    {%- elif message.content is string -%}
+        {{- message.content -}}
     {%- else -%}
         {%- for part in message.content -%}
             {%- if part.type in ['audio', 'audio_url', 'input_audio'] -%}
                 {{- '<|audio_pad|>' -}}
             {%- elif part.type == 'text' -%}
-                {{- part.text.split('</think>')[-1] if message.role == 'assistant' else part.text -}}
+                {{- part.text -}}
             {%- else -%}
                 {{- raise_exception('SherryOmni accepts text and audio only') -}}
             {%- endif -%}

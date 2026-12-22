@@ -365,7 +365,6 @@ class _StageEngineValues:
     kernel_config: Mapping[str, Any] | KernelConfig | None
     profiler_config: Mapping[str, Any] | VllmProfilerConfig | None
     speculative_config: Mapping[str, Any] | VllmSpeculativeConfig | None
-    engram_config: Mapping[str, Any] | None
     weight_transfer_config: Mapping[str, Any] | VllmWeightTransferConfig | None
 
 
@@ -1586,14 +1585,7 @@ _LORA_ENGINE_FIELDS = frozenset(_LoRAEngineOverrides.__annotations__)
 # explicit engine argument(s) with no structured config owner"). It joins the
 # other pass-through fields already listed.
 _DIRECT_VLLM_CONFIG_ENGINE_FIELDS = frozenset(
-    {
-        "compilation_config",
-        "engram_config",
-        "kernel_config",
-        "profiler_config",
-        "speculative_config",
-        "weight_transfer_config",
-    }
+    {"compilation_config", "kernel_config", "profiler_config", "speculative_config", "weight_transfer_config"}
 )
 _LLM_LOAD_ENGINE_FIELDS = _LOAD_ENGINE_FIELDS | frozenset(_LOAD_CONFIG_ENGINE_FIELD_MAP.values())
 _LLM_CACHE_ENGINE_FIELDS = _CACHE_ENGINE_FIELDS | frozenset(_CACHE_CONFIG_ENGINE_FIELD_MAP.values())
@@ -2007,7 +1999,6 @@ def _stage_engine_values(
         # silently disappears (no error) and speculative decoding loses effect
         # (engine logs show speculative_config=None).
         speculative_config=_copy_value(engine.get("speculative_config")),
-        engram_config=_copy_value(engine.get("engram_config")),
         weight_transfer_config=_copy_value(engine.get("weight_transfer_config")),
     )
 
@@ -2070,7 +2061,6 @@ class BaseVllmOmniStageConfig:
     # dict early and break that step with "SpeculativeConfig object has no
     # attribute 'items'". Keep the Mapping shape and let vLLM do the conversion.
     speculative_config: Mapping[str, Any] | None = None
-    engram_config: Mapping[str, Any] | None = None
     weight_transfer_config: Mapping[str, Any] | VllmWeightTransferConfig | None = None
     quantization_config: _QuantizationConfigType = None
 
@@ -2248,7 +2238,6 @@ def _build_common_stage_config_kwargs(
             "kernel_config": _copy_value(engine.kernel_config),
             "profiler_config": _copy_value(engine.profiler_config),
             "speculative_config": _copy_value(engine.speculative_config),
-            "engram_config": _copy_value(engine.engram_config),
             "weight_transfer_config": _copy_value(
                 _first_defined(engine.weight_transfer_config, deploy.weight_transfer_config)
             ),

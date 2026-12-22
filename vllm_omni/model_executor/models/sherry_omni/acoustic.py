@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .encoder import SherryEncoder
 from .weights import PROJECTIONS
 
 
@@ -15,8 +16,8 @@ class SherryProjection(nn.Module):
     def __init__(self, base: nn.Linear):
         super().__init__()
         self.base = base
-        self.a = nn.Linear(1280, 8, bias=False, dtype=torch.float32)
-        self.b = nn.Linear(8, 1280, bias=False, dtype=torch.float32)
+        self.a = nn.Linear(base.in_features, 8, bias=False, dtype=torch.float32)
+        self.b = nn.Linear(8, base.out_features, bias=False, dtype=torch.float32)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out = self.base(x)
@@ -51,23 +52,24 @@ class SherryAcousticTower(nn.Module):
 
     def __init__(self, encoder_config):
         super().__init__()
-        from transformers.models.cohere_asr_v2.modeling_cohere_asr_v2 import (
-            CohereAsrV2Encoder,
-            CohereAsrV2EncoderConfig,
-        )
-
-        config = CohereAsrV2EncoderConfig.from_dict(encoder_config)
-        if config.subsampling_factor != 8 or config.hidden_size != 1280 or config.num_hidden_layers != 48:
+        config = encoder_config if isinstance(encoder_config, dict) else encoder_config.to_dict()
+        required = {
+            "subsampling_factor": 8,
+            "hidden_size": 1280,
+            "num_hidden_layers": 48,
+            "num_attention_heads": 8,
+            "subsampling_conv_stride": 2,
+            "subsampling_conv_kernel_size": 3,
+            "hidden_act": "silu",
+        }
+        if any(config.get(k) != v for k, v in required.items()):
             raise ValueError("Incompatible SherryOmni S320 encoder configuration")
-        self.encoder = CohereAsrV2Encoder(config).bfloat16()
+        self.encoder = SherryEncoder(**config).bfloat16()
         for layer in self.encoder.layers:
             for name in PROJECTIONS:
                 setattr(layer.self_attn, name, SherryProjection(getattr(layer.self_attn, name)))
         self.projector = SherryProjector()
 
     def forward(self, input_features: torch.Tensor, attention_mask: torch.Tensor) -> list[torch.Tensor]:
-        output = self.encoder(input_features.bfloat16(), attention_mask=attention_mask)
-        return [
-            self.projector(frames[mask.bool()]).bfloat16()
-            for frames, mask in zip(output.last_hidden_state, output.attention_mask, strict=True)
-        ]
+        output, masks = self.encoder(input_features.bfloat16(), attention_mask)
+        return [self.projector(frames[mask.bool()]).bfloat16() for frames, mask in zip(output, masks, strict=True)]

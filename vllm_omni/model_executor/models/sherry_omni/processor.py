@@ -2,8 +2,12 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 """Audio-only multimodal processing for Qwen4 prefill."""
 
+from functools import lru_cache
+
 import numpy as np
-from transformers import BatchFeature, CohereAsrFeatureExtractor
+import torch
+from transformers import BatchFeature
+from transformers.audio_utils import hertz_to_mel, mel_filter_bank, mel_to_hertz
 from vllm.multimodal.inputs import MultiModalFieldConfig
 from vllm.multimodal.parse import MultiModalDataParser
 from vllm.multimodal.processing import (
@@ -16,15 +20,48 @@ from vllm.multimodal.processing import (
 AUDIO_PAD = "<|audio_pad|>"
 
 
+@lru_cache(maxsize=1)
+def _mel_filters():
+    # Pre-5.26 mel_filter_bank lacks dtype. Round to FP32 before Slaney
+    # normalization, matching the training frontend without importing librosa.
+    bank = mel_filter_bank(257, 128, 0, 8000, 16000, mel_scale="slaney").astype(np.float32)
+    edges = mel_to_hertz(np.linspace(0, hertz_to_mel(8000, mel_scale="slaney"), 130), mel_scale="slaney")
+    bank *= 2.0 / (edges[2:] - edges[:-2])
+    return torch.from_numpy(bank.T.copy())
+
+
 def extract_audio(waves):
-    if any(np.ndim(x) != 1 or not 0 < len(x) <= 480000 or not np.isfinite(x).all() for x in waves):
-        raise ValueError("Expected finite mono audio of at most 30 seconds at 16 kHz")
-    features = CohereAsrFeatureExtractor()(waves, sampling_rate=16000, return_tensors="pt")
-    mask = features.attention_mask
+    if not len(waves) or any(np.ndim(x) != 1 or not 320 <= len(x) <= 480000 or not np.isfinite(x).all() for x in waves):
+        raise ValueError("Expected finite mono audio of 20 ms to 30 seconds at 16 kHz")
+    # The unbiased variance needs at least two valid frames. Seed dither by
+    # clip length, independently of batching and of the generation RNG.
+    samples = []
+    for wave in waves:
+        noise = torch.randn(len(wave), generator=torch.Generator().manual_seed(len(wave)), dtype=torch.float32)
+        x = torch.as_tensor(wave, dtype=torch.float32) + 1e-5 * noise
+        samples.append(torch.cat((x[:1], x[1:] - 0.97 * x[:-1])))
+    padded = torch.nn.utils.rnn.pad_sequence(samples, batch_first=True)
+    stft = torch.stft(
+        padded,
+        512,
+        160,
+        400,
+        torch.hann_window(400, periodic=False, dtype=torch.float32),
+        pad_mode="constant",
+        return_complex=True,
+    )
+    power = torch.view_as_real(stft).square().sum(-1).sqrt().square()
+    mel = (_mel_filters() @ power + 2**-24).log().transpose(1, 2)
+    lengths = torch.tensor([len(w) // 160 for w in waves])[:, None]
+    mask = torch.arange(mel.size(1)) < lengths
+    valid = mask.unsqueeze(-1)
+    mean = ((mel * valid).sum(1) / lengths).unsqueeze(1)
+    var = (((mel - mean).square() * valid).sum(1) / (lengths - 1)).unsqueeze(1)
+    features = (mel - mean) / (var.sqrt() + 1e-5) * valid
     # Three stride-2 convolutions followed by frame pairing, each rounding up.
     return BatchFeature(
         {
-            "audio_features": features.input_features,
+            "audio_features": features,
             "audio_mask": mask,
             "audio_lengths": (mask.sum(-1) + 15) // 16,
         }

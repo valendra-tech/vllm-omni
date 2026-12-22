@@ -2,7 +2,11 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 """Use native Qwen4 hybrid model state for both audio and text prefill."""
 
+from contextlib import contextmanager
+from copy import copy
+
 import torch
+from vllm.config import EngramConfig, set_current_vllm_config
 from vllm.model_executor.models.interfaces import SupportsMultiModal, _require_is_multimodal
 from vllm.model_executor.models.utils import _merge_multimodal_embeddings
 from vllm.models.qwen4_exp import Qwen4ExpForCausalLM
@@ -12,6 +16,20 @@ from vllm_omni.worker_v2.model_states.omni_model_state import OmniModelState
 
 from .acoustic import SherryAcousticTower
 from .processor import AUDIO_PAD, SherryDummyInputs, SherryInfo, SherryProcessor
+
+
+@contextmanager
+def backbone_config(config):
+    """Select Qwen4's host embedding implementation only during its construction."""
+    if not getattr(config.model_config.hf_text_config, "ple_layer_ids", None):
+        raise ValueError("S320 requires Qwen4 PLE layers")
+    nested = copy(config)
+    # S320 keeps the table on the host. Don't register a new core architecture
+    # or change other stages' configuration. Qwen4 reads the ambient config.
+    nested.engram_config = EngramConfig(cpu_offload=True, dp_shared_memory=False)
+    nested.engram_config.verify_parallel_config(config.parallel_config)
+    with set_current_vllm_config(nested):
+        yield nested
 
 
 class SherryModelState(OmniModelState, Qwen4ExpForCausalLM.get_model_state_cls()):
@@ -25,7 +43,8 @@ class SherryThinker(Qwen4ExpForCausalLM, SupportsMultiModal):
         return SherryModelState
 
     def __init__(self, *, vllm_config, prefix=""):
-        super().__init__(vllm_config=vllm_config, prefix=prefix)
+        with backbone_config(vllm_config) as backbone:
+            super().__init__(vllm_config=backbone, prefix=prefix)
         self.acoustic = SherryAcousticTower(vllm_config.model_config.hf_config.acoustic_config)
 
     def forward(

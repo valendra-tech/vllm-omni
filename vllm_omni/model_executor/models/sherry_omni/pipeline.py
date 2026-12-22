@@ -24,7 +24,7 @@ SHERRY_OMNI_PIPELINE = replace(
             supports_duplex_mrv2=False,
             supports_resumable_speech=False,
         ),
-        replace(_talker, model_arch="Qwen3OmniMoeForConditionalGeneration"),
+        replace(_talker, model_arch="SherryTalker"),
         replace(_decoder, model_arch="Qwen3OmniMoeForConditionalGeneration"),
     ),
 )

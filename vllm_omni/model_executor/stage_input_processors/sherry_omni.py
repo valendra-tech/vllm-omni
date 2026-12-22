@@ -45,7 +45,7 @@ def _vocabularies(model, revision):
     return language, voice, embedding
 
 
-def _handoff(manager, request, final, prefix):
+def _handoff(manager, request, final, prefix, *, streaming=True):
     model = manager._get_model_config()
     config = model.hf_config
     language, voice, embedding = _vocabularies(model.model, model.revision)
@@ -64,16 +64,25 @@ def _handoff(manager, request, final, prefix):
     if not first:
         return OmniPayloadStruct(embed=EmbeddingsStruct(decode=embedding[delta]), meta=meta, speaker=speaker)
     if not delta:
-        raise ValueError("No visible SherryOmni answer to synthesize")
+        # A prewarmed AR stage needs a scheduled row to sample its stop token.
+        meta.next_stage_prompt_len = 2
+        meta.no_speech = True
+        return OmniPayloadStruct(meta=meta)
     # Use the caller text only. Never project prior messages or reasoning into the voice prompt.
     question = prompt.rsplit("<|im_start|>user\n", 1)[-1].partition("<|im_end|>")[0]
     if "<|" in question or "<|im_start|>user\n" not in prompt:
         question = ""
+    # Leave room for 4096 codec steps, five user controls and nine
+    # assistant rows. The Thinker's original 32K context is unaffected.
+    budget = getattr(config, "speech_context_length", 8192) - 4096 - 5 - 9
+    if budget < 0:
+        raise ValueError("Insufficient Talker context for speech controls")
+    context = encode(question)
     ids = [
         config.im_start_token_id,
         config.user_token_id,
         198,
-        *encode(question),
+        *context[max(0, len(context) - budget) :],
         config.im_end_token_id,
         198,
         config.im_start_token_id,
@@ -84,15 +93,19 @@ def _handoff(manager, request, final, prefix):
     # The Talker replaces the three assistant header tokens with nine rows
     # including the selected speaker. Qwen4 prompt lengths cannot size this.
     meta.next_stage_prompt_len = len(ids) - 3 + 9
+    # Async Qwen3 consumes exactly one text row at prefill. The rest of
+    # the first BPE word belongs in the decode queue, not trailing_text.
+    initial = delta[:1] if streaming else delta
     return OmniPayloadStruct(
         embed=EmbeddingsStruct(
-            prefill=embedding[ids + delta],
+            prefill=embedding[ids + initial],
+            decode=embedding[delta[1:]] if streaming else None,
             # Qwen3-Omni projects [batch, token, hidden] controls to [1, hidden].
             tts_bos=embedding[config.tts_bos_token_id].view(1, 1, -1),
             tts_eos=embedding[config.tts_eos_token_id].view(1, 1, -1),
             tts_pad=embedding[config.tts_pad_token_id].view(1, 1, -1),
         ),
-        ids=IdsStruct(all=ids + delta, prompt=ids),
+        ids=IdsStruct(all=ids + initial, prompt=ids),
         meta=meta,
         speaker=speaker,
     )
@@ -115,4 +128,4 @@ setattr(thinker2talker_async_chunk, "_requires_full_token_history", True)
 
 
 def thinker2talker_full_payload(transfer_manager, pooling_output, request):
-    return to_dict(_handoff(transfer_manager, request, True, SpeechPrefix()))
+    return to_dict(_handoff(transfer_manager, request, True, SpeechPrefix(), streaming=False))

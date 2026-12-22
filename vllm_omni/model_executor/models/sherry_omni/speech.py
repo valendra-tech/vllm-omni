@@ -2,7 +2,24 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 """Per-request Qwen4 answer to Omni speech vocabulary conversion."""
 
+import re
 from collections.abc import Callable
+
+# Give unspaced scripts deterministic BPE boundaries, also in full-payload mode.
+_SEGMENT = re.compile(r"[，。！？、；]|[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f]{8}")
+
+
+def reasoning_parser_for_chat(tokenizer, request, template_kwargs):
+    """Keep the same think boundary in OpenAI content and speech."""
+    if template_kwargs.get("reasoning_effort") not in ("low", "high", "xhigh"):
+        return None
+    from vllm.reasoning import ReasoningParserManager
+
+    parser_cls = ReasoningParserManager.get_reasoning_parser("qwen3")
+    parser = parser_cls(tokenizer, chat_template_kwargs=template_kwargs)
+    # The detokenizer would otherwise remove </think> before parsing.
+    parser.adjust_request(request)
+    return parser
 
 
 class SpeechPrefix:
@@ -18,16 +35,23 @@ class SpeechPrefix:
         text = raw.lstrip()
         if text.startswith("<think>"):
             _, delimiter, text = text.partition("</think>")
-            if not delimiter and final:
-                raise ValueError("Unclosed reasoning block")
+            if not delimiter:
+                self.raw, self.closed = raw, final
+                return []
         if "<think>" in text or "</think>" in text or "<|" in text:
             raise ValueError("Unexpected control token in speech")
         # The last word may still be extended or merged by the speech BPE.
-        words = text.split()
+        normalized = " ".join(text.split())
+        ids = []
+        start = 0
+        for match in _SEGMENT.finditer(normalized):
+            ids.extend(encode(normalized[start : match.end()]))
+            start = match.end()
+        tail = normalized[start:]
         if not final and text and not text[-1].isspace():
-            words = words[:-1]
-        stable = " ".join(words)
-        ids = encode(stable) if stable else []
+            tail = tail.rpartition(" ")[0]
+        if tail:
+            ids.extend(encode(tail))
         if ids[: len(self.tokens)] != self.tokens:
             raise ValueError("Speech tokenizer revised already emitted tokens")
         delta = ids[len(self.tokens) :]

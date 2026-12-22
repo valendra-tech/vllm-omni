@@ -185,16 +185,6 @@ def register_omni_models_to_vllm():
 
     _register_omni_hf_configs()
 
-    # vLLM currently exposes no public registration function for PLE models.
-    # Keep core's own layer check, including the empty-layer rejection.
-    try:
-        from vllm.config.engram import _NGRAM_LAYER_FIELDS
-    except ImportError:
-        pass
-    else:
-        if _NGRAM_LAYER_FIELDS.get("Qwen4ExpForCausalLM") == "ple_layer_ids":
-            _NGRAM_LAYER_FIELDS.setdefault("SherryThinker", "ple_layer_ids")
-
     # Unconditionally (re)register every omni arch into the upstream global
     # ModelRegistry: vLLM 0.27 added some omni archs (e.g.
     # Qwen3OmniMoeForConditionalGeneration) to its own registry, but resolves

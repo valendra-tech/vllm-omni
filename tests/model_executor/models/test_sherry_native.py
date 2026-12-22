@@ -107,8 +107,31 @@ def test_speech_handoff():
     assert a.commit("<think>private</think>¿Cómo estás?", encode, final=True) == encode(" estás?")
     with pytest.raises(ValueError):
         a.commit("other request", encode)
-    with pytest.raises(ValueError):
-        SpeechPrefix().commit("<think>unfinished", encode, final=True)
+    assert SpeechPrefix().commit("<think>unfinished", encode, final=True) == []
+
+
+def test_stream_without_spaces():
+    from vllm_omni.model_executor.models.sherry_omni.speech import SpeechPrefix
+
+    text = "你好，今天过得怎么样？很高兴见到你。"
+    prefix = SpeechPrefix()
+    before = prefix.commit(text, list)
+    assert before
+    assert before + prefix.commit(text, list, final=True) == list(text)
+
+
+def test_encoder_on_runtime_dependencies():
+    from vllm_omni.model_executor.models.sherry_omni.encoder import SherryEncoder
+
+    model = SherryEncoder(
+        hidden_size=32, num_attention_heads=4, intermediate_size=48, num_hidden_layers=1, subsampling_conv_channels=4
+    ).eval()
+    x = torch.randn(2, 33, 128)
+    mask = torch.arange(33)[None] < torch.tensor([[33], [15]])
+    out, valid = model(x, mask)
+    single, _ = model(x[1:, :15], mask[1:, :15])
+    assert valid.sum(1).tolist() == [5, 2]
+    torch.testing.assert_close(out[1, :2], single[0])
 
 
 def test_s320_mapping():
@@ -189,6 +212,39 @@ def test_snapshot_index_counts_tensor_bytes_once(tmp_path):
     assert json.loads((tmp_path / "model.safetensors.index.json").read_text())["metadata"]["total_size"] == 52
 
 
+def test_portable_stream(tmp_path):
+    import hashlib
+    import io
+    import json
+    import tarfile
+
+    from vllm_omni.model_executor.models.sherry_omni.export import export_snapshot
+
+    root = tmp_path / "stage"
+    root.mkdir()
+    source = tmp_path / "original"
+    source.write_bytes(b"weights")
+    (root / "model.safetensors").symlink_to(source)
+    (root / "config.json").write_text('{"staging_links": true}')
+    manifest = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in root.iterdir()}
+    (root / "checksums.json").write_text(json.dumps(manifest))
+    (root / "private.log").write_text("unrelated")
+    stream = io.BytesIO()
+    export_snapshot(root, stream)
+    stream.seek(0)
+    with tarfile.open(fileobj=stream) as archive:
+        assert all(m.isfile() for m in archive)
+        assert set(archive.getnames()) == {*manifest, "checksums.json"}
+        checks = json.load(archive.extractfile("checksums.json"))
+        for name in manifest:
+            data = archive.extractfile(name).read()
+            assert hashlib.sha256(data).hexdigest() == checks[name]
+        assert not json.load(archive.extractfile("config.json"))["staging_links"]
+    source.write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="checksum"):
+        export_snapshot(root, io.BytesIO())
+
+
 def test_pack_chat_template(tmp_path):
     from jinja2 import Template
     from transformers import GenerationConfig
@@ -204,10 +260,18 @@ def test_pack_chat_template(tmp_path):
         {"role": "user", "content": [{"type": "audio"}, {"type": "text", "text": "¿Qué oyes?"}]},
     ]
     prompt = template.render(messages=messages, add_generation_prompt=True)
+    assert template.render(messages=messages, add_generation_prompt=True, reasoning_effort="none") == prompt
     assert prompt.endswith("<|im_start|>assistant\n<think></think>")
     assert "secret" not in prompt and "<|audio_pad|>¿Qué oyes?" in prompt
     high = template.render(messages=messages, add_generation_prompt=True, reasoning_effort="high")
     assert "Reasoning effort is set to high." in high and high.endswith("<think>")
+    messages[1]["content"] = "<think>unfinished"
+    assert "unfinished" not in template.render(messages=messages)
+    messages[1]["content"] = [
+        {"type": "text", "text": "<think>private"},
+        {"type": "text", "text": "still private</think>Hola"},
+    ]
+    assert "private" not in template.render(messages=messages)
 
 
 def test_chat_audio_voice():
@@ -215,11 +279,12 @@ def test_chat_audio_voice():
 
     voices = {"alba", "dave"}
     request = SimpleNamespace(audio={"voice": "Alba"})
-    assert chat_speaker(request, voices) == "alba"
+    assert chat_speaker(request, voices, model_type="qwen3_omni_moe") is None
+    assert chat_speaker(request, voices, model_type="sherry_omni") == "alba"
     assert chat_speaker(request, set()) is None
     request.audio = SimpleNamespace(voice="unknown")
     with pytest.raises(ValueError, match="Invalid speaker"):
-        chat_speaker(request, voices)
+        chat_speaker(request, voices, model_type="sherry_omni")
     request.voice = "Dave"
     assert chat_speaker(request, voices) == "dave"
 
@@ -235,7 +300,7 @@ def test_native_engram_offload_reaches_only_thinker(tmp_path):
         str(tmp_path), trust_remote_code=False, cli_overrides={}, deploy_config_path=None
     )
     args = [_project_omni_stage_engine_args(stage) for stage in cfg.stage_configs]
-    assert [stage.get("engram_config") for stage in args] == [{"cpu_offload": True}, None, None]
+    assert all(stage.get("engram_config") is None for stage in args)
     assert args[0]["max_model_len"] == 32768
     assert args[0]["max_num_seqs"] == 2
     assert args[0]["kv_cache_memory_bytes"] == 1792 * 1024**2
@@ -245,6 +310,26 @@ def test_native_engram_offload_reaches_only_thinker(tmp_path):
     for downstream in args[1:]:
         assert downstream["limit_mm_per_prompt"] == {"audio": 0, "image": 0, "video": 0}
     assert args[2]["max_model_len"] <= args[2]["max_num_batched_tokens"]
+
+
+def test_ple_config_is_local_to_backbone():
+    from vllm.config import get_current_vllm_config
+
+    from vllm_omni.model_executor.models.sherry_omni.thinker import backbone_config
+
+    outer = SimpleNamespace(
+        engram_config=None,
+        model_config=SimpleNamespace(hf_text_config=SimpleNamespace(ple_layer_ids=[2])),
+        parallel_config=SimpleNamespace(data_parallel_size=1),
+    )
+    with backbone_config(outer) as inner:
+        assert inner.engram_config.cpu_offload
+        assert get_current_vllm_config() is inner
+        assert outer.engram_config is None
+    outer.model_config.hf_text_config.ple_layer_ids = []
+    with pytest.raises(ValueError, match="PLE"):
+        with backbone_config(outer):
+            pytest.fail("Missing PLE layers")
 
 
 @pytest.mark.skipif(not os.getenv("SHERRY_TEST_SNAPSHOT"), reason="requires local SherryOmni weights")
@@ -270,6 +355,16 @@ def test_snapshot_processor_and_speech():
     ).create_model_config()
     processor = MULTIMODAL_REGISTRY.create_processor(model)
     tokenizer = processor.info.get_tokenizer()
+    from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+
+    from vllm_omni.model_executor.models.sherry_omni.speech import reasoning_parser_for_chat
+
+    chat = ChatCompletionRequest(messages=[{"role": "user", "content": "Hola"}], reasoning_effort="high")
+    parser = reasoning_parser_for_chat(tokenizer, chat, {"reasoning_effort": "high"})
+    assert not chat.skip_special_tokens
+    assert parser.extract_reasoning("secret</think>Hola", chat) == ("secret", "Hola")
+    assert parser.extract_reasoning("unfinished", chat) == ("unfinished", None)
+    assert reasoning_parser_for_chat(tokenizer, chat, {"reasoning_effort": "none"}) is None
     pad = tokenizer.convert_tokens_to_ids("<|audio_pad|>")
     assert pad == 248076
     items = processor.info.get_data_parser().parse_mm_data(
@@ -295,5 +390,34 @@ def test_snapshot_processor_and_speech():
     request.output_token_ids = tokenizer.encode("private</think>Hola, Cádiz<|im_end|>")
     end = thinker2talker_async_chunk(manager, None, request, is_finished=True)
     whole = thinker2talker_full_payload(manager, None, request)
-    torch.testing.assert_close(torch.cat([start.embed.prefill, end.embed.decode]), whole["embed"]["prefill"])
+    assert start.embed.prefill.size(0) == len(start.ids.prompt) + 1
+    torch.testing.assert_close(
+        torch.cat([start.embed.prefill, start.embed.decode, end.embed.decode]), whole["embed"]["prefill"]
+    )
     assert not manager.request_payload
+    request.prompt_token_ids = tokenizer.encode(
+        "<|im_start|>user\n" + " Hola" * 9000 + "<|im_end|>\n<|im_start|>assistant\n<think>"
+    )
+    start = thinker2talker_async_chunk(manager, None, request, is_finished=True)
+    assert start.meta.next_stage_prompt_len <= 8192 - 4096
+    request.output_token_ids = tokenizer.encode("private")
+    stop = thinker2talker_async_chunk(manager, None, request, is_finished=True)
+    assert stop.meta.finished and not manager.request_payload
+    assert stop.meta.no_speech and stop.meta.next_stage_prompt_len > 0
+
+
+def test_silent_talker_is_request_local():
+    from vllm_omni.model_executor.models.sherry_omni.talker import SherryTalker
+
+    model = SherryTalker.__new__(SherryTalker)
+    torch.nn.Module.__init__(model)
+    model.config = SimpleNamespace(talker_config=SimpleNamespace(codec_eos_token_id=3))
+    model.model = SimpleNamespace(compute_logits=lambda x: x.clone())
+    logits = torch.tensor([[2.0, 1.0, 4.0, 0.0], [1.0, 2.0, 3.0, 0.0]])
+    with model.mrv2_sampling_context(
+        req_ids=["a", "b"],
+        num_output_tokens=torch.zeros(2),
+        runtime_additional_information=[{"meta": {"no_speech": True}}, {}],
+    ):
+        assert model.compute_logits(logits).argmax(-1).tolist() == [3, 2]
+    torch.testing.assert_close(model.compute_logits(logits), logits)
