@@ -72,7 +72,7 @@ class _Attention(nn.Module):
 
         q = rotate(self.q_norm(split(self.q_proj(x))))
         k = rotate(self.k_norm(split(self.k_proj(x))))
-        y = F.scaled_dot_product_attention(q, k, split(self.v_proj(x)), attn_mask=mask[:, None, None, :])
+        y = F.scaled_dot_product_attention(q, k, split(self.v_proj(x)), attn_mask=mask)
         return self.o_proj(y.transpose(1, 2).flatten(2))
 
 
@@ -102,9 +102,9 @@ class _Block(nn.Module):
         self.self_attn = _Attention(width, heads, eps)
         self.conv = _Convolution(width, kernel)
 
-    def forward(self, x, mask, cos, sin):
+    def forward(self, x, mask, attention_mask, cos, sin):
         x = x + 0.5 * self.feed_forward1(self.norm_feed_forward1(x))
-        x = x + self.self_attn(self.norm_self_att(x), mask, cos, sin)
+        x = x + self.self_attn(self.norm_self_att(x), attention_mask, cos, sin)
         x = x + self.conv(self.norm_conv(x), mask)
         return x + 0.5 * self.feed_forward2(self.norm_feed_forward2(x))
 
@@ -136,11 +136,16 @@ class SherryEncoder(nn.Module):
 
     def forward(self, features, mask):
         x, valid = self.subsampler(features, mask.bool())
-        # Generate in FP32 even when the model and all persistent buffers are BF16.
         dims = torch.arange(0, self.head_dim, 2, dtype=torch.float32, device=x.device)
         rates = 1.0 / (self.theta ** (dims / self.head_dim))
+        # Match Cohere's inverse-frequency buffer cast with the S320 encoder.
+        # Position multiplication and trigonometry still run in FP32.
+        rates = rates.to(x.dtype).float()
         angles = torch.outer(torch.arange(x.size(1), device=x.device, dtype=torch.float32), rates).repeat(1, 2)
         cos, sin = angles.cos().to(x), angles.sin().to(x)
+        # Match Cohere's SDPA dispatch once per batch. Convolutions still
+        # need the frame mask even when attention can skip it.
+        attention_mask = None if valid.all() else valid[:, None, None, :]
         for block in self.layers:
-            x = block(x, valid, cos, sin)
+            x = block(x, valid, attention_mask, cos, sin)
         return self.out_norm(x), valid

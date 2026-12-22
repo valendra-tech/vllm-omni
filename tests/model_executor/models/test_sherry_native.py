@@ -120,9 +120,17 @@ def test_stream_without_spaces():
     assert before + prefix.commit(text, list, final=True) == list(text)
 
 
-def test_encoder_on_runtime_dependencies():
+def test_encoder_on_runtime_dependencies(monkeypatch):
     from vllm_omni.model_executor.models.sherry_omni.encoder import SherryEncoder
 
+    masks = []
+    sdpa = torch.nn.functional.scaled_dot_product_attention
+
+    def capture(*args, **kwargs):
+        masks.append(kwargs.get("attn_mask"))
+        return sdpa(*args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", capture)
     model = SherryEncoder(
         hidden_size=32, num_attention_heads=4, intermediate_size=48, num_hidden_layers=1, subsampling_conv_channels=4
     ).eval()
@@ -132,6 +140,35 @@ def test_encoder_on_runtime_dependencies():
     single, _ = model(x[1:, :15], mask[1:, :15])
     assert valid.sum(1).tolist() == [5, 2]
     torch.testing.assert_close(out[1, :2], single[0])
+    # Cohere elides all-valid masks, which changes SDPA kernel selection on CUDA.
+    assert masks[0] is not None
+    assert masks[1] is None
+
+
+def test_s320_rotary_phase_matches_bf16_cohere_encoder():
+    from vllm_omni.model_executor.models.sherry_omni.encoder import SherryEncoder
+
+    model = (
+        SherryEncoder(
+            hidden_size=32,
+            num_attention_heads=4,
+            intermediate_size=48,
+            num_hidden_layers=1,
+            subsampling_conv_channels=4,
+        )
+        .eval()
+        .bfloat16()
+    )
+    rotations = []
+    model.layers[0].register_forward_pre_hook(lambda module, args: rotations.extend(args[-2:]))
+    with torch.inference_mode():
+        model(torch.zeros(1, 3000, 128, dtype=torch.bfloat16), torch.ones(1, 3000, dtype=torch.bool))
+    # Cohere casts the inverse-frequency buffer with the encoder, then
+    # multiplies in FP32. At 30 seconds the last position is 374, not 375.
+    rates = torch.tensor([1, 0.1, 0.01, 0.001], dtype=torch.bfloat16)
+    phase = rates.float().repeat(2) * 374
+    for rotation, expected in zip(rotations, (phase.cos(), phase.sin()), strict=True):
+        torch.testing.assert_close(rotation[-1], expected.bfloat16(), rtol=0, atol=0)
 
 
 def test_s320_mapping():
