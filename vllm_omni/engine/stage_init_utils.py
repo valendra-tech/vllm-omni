@@ -1256,6 +1256,7 @@ def _project_omni_stage_engine_args(
     # compatibility with stage config types that omit a field.
     for name in (
         "compilation_config",
+        "engram_config",
         "kernel_config",
         "profiler_config",
         "speculative_config",

@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+"""Use native Qwen4 hybrid model state for both audio and text prefill."""
+
+import torch
+from vllm.model_executor.models.interfaces import SupportsMultiModal, _require_is_multimodal
+from vllm.model_executor.models.utils import _merge_multimodal_embeddings
+from vllm.models.qwen4_exp import Qwen4ExpForCausalLM
+from vllm.multimodal import MULTIMODAL_REGISTRY
+
+from .acoustic import SherryAcousticTower
+from .processor import AUDIO_PAD, SherryDummyInputs, SherryInfo, SherryProcessor
+
+
+@MULTIMODAL_REGISTRY.register_processor(SherryProcessor, info=SherryInfo, dummy_inputs=SherryDummyInputs)
+class SherryThinker(Qwen4ExpForCausalLM, SupportsMultiModal):
+    def __init__(self, *, vllm_config, prefix=""):
+        super().__init__(vllm_config=vllm_config, prefix=prefix)
+        self.acoustic = SherryAcousticTower(vllm_config.model_config.hf_config.acoustic_config)
+
+    @classmethod
+    def get_placeholder_str(cls, modality, i):
+        if modality != "audio":
+            raise ValueError(f"Unsupported modality: {modality}")
+        return AUDIO_PAD
+
+    def embed_multimodal(self, **kwargs):
+        if "audio_features" not in kwargs:
+            return []
+        return self.acoustic(kwargs["audio_features"], kwargs["audio_mask"])
+
+    def load_weights(self, weights):
+        acoustic = {}
+
+        def language_weights():
+            for name, tensor in weights:
+                if name.startswith(("model.", "lm_head.")):
+                    yield name, tensor
+                elif name.startswith(("encoder.", "projector.")):
+                    acoustic[name] = tensor
+                elif not name.startswith(("talker.", "code2wav.", "speech_embedding.")):
+                    raise ValueError(f"Unknown Sherry weight: {name}")
+
+        loaded = super().load_weights(language_weights())
+        self.acoustic.load_state_dict(acoustic, strict=True)
+        loaded.update(f"acoustic.{name}" for name, _ in self.acoustic.named_parameters())
+        return loaded
+
+    def embed_input_ids(
+        self,
+        input_ids: torch.Tensor,
+        multimodal_embeddings=None,
+        *,
+        is_multimodal: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        # Audio pads are in-vocabulary. Preserve their raw IDs for PLE even
+        # when only part of an utterance is scheduled in the current chunk.
+        text = super().embed_input_ids(input_ids)
+        if multimodal_embeddings is None or not len(multimodal_embeddings):
+            return text
+        return _merge_multimodal_embeddings(
+            inputs_embeds=text,
+            multimodal_embeddings=multimodal_embeddings,
+            is_multimodal=_require_is_multimodal(is_multimodal),
+        )
