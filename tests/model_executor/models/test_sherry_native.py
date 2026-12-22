@@ -62,7 +62,34 @@ def test_native_prefill_preserves_ple_ids():
     actual = model.embed_input_ids(ids, [expected[1:3], expected[4:]], is_multimodal=mask)
     torch.testing.assert_close(actual, expected)
     assert ids.tolist() == [123, 248076, 248076, 43, 248076]
-    assert model.get_model_state_cls() is Qwen4ExpForCausalLM.get_model_state_cls()
+    state = model.get_model_state_cls()
+    assert issubclass(state, Qwen4ExpForCausalLM.get_model_state_cls())
+    assert callable(state.run_preprocess)
+    assert callable(state.run_postprocess)
+
+
+def test_omni_buffers_do_not_reach_language_layers():
+    from vllm_omni.model_executor.models.sherry_omni.thinker import SherryThinker
+
+    class Backbone(torch.nn.Module):
+        def forward(self, ids, positions, intermediate, embeds, *, ngram_context, query_start_loc):
+            return ids, ngram_context, query_start_loc
+
+    model = SherryThinker.__new__(SherryThinker)
+    torch.nn.Module.__init__(model)
+    model.model = Backbone()
+    ids = torch.tensor([248076])
+    ctx = torch.tensor([[1, 2]])
+    starts = torch.tensor([0, 1])
+    assert model(
+        ids,
+        torch.tensor([0]),
+        ngram_context=ctx,
+        query_start_loc=starts,
+        model_intermediate_buffer=[{}],
+        runtime_additional_information=[{}],
+        seq_token_counts=[1],
+    ) == (ids, ctx, starts)
 
 
 def test_speech_handoff():
