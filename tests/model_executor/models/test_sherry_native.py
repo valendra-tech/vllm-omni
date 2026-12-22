@@ -210,7 +210,10 @@ def test_native_engram_offload_reaches_only_thinker(tmp_path):
     assert [stage.get("engram_config") for stage in args] == [{"cpu_offload": True}, None, None]
     assert args[0]["max_model_len"] == 32768
     assert args[0]["max_num_seqs"] == 2
-    assert args[0]["kv_cache_memory_bytes"] == 2 * 1024**3
+    assert args[0]["kv_cache_memory_bytes"] == 1792 * 1024**2
+    # BF16 K and V for 20 layers, two KV heads of width 128.
+    talker_bytes = args[1]["max_num_seqs"] * args[1]["max_model_len"] * 4 * 20 * 2 * 128
+    assert talker_bytes <= args[1]["kv_cache_memory_bytes"] <= 384 * 1024**2
     for downstream in args[1:]:
         assert downstream["limit_mm_per_prompt"] == {"audio": 0, "image": 0, "video": 0}
     assert args[2]["max_model_len"] <= args[2]["max_num_batched_tokens"]

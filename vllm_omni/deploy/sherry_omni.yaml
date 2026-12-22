@@ -10,8 +10,8 @@ stages:
     enforce_eager: true
     trust_remote_code: false
     engine_extras:
-      # 2 GiB covers two 32K contexts without taking the speech stages' memory.
-      kv_cache_memory_bytes: 2147483648
+      # 1792 MiB for two 32K contexts on the single-GPU profile.
+      kv_cache_memory_bytes: 1879048192
       engram_config:
         cpu_offload: true
   - stage_id: 1
@@ -21,6 +21,9 @@ stages:
     max_model_len: 8192
     max_num_batched_tokens: 2048
     gpu_memory_utilization: 0.092
+    engine_extras:
+      # Two 8192-token BF16 speech contexts use 320 MiB before block rounding.
+      kv_cache_memory_bytes: 402653184
     max_num_seqs: 2
     enforce_eager: true
     trust_remote_code: false
