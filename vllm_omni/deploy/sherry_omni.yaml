@@ -32,7 +32,8 @@ stages:
     limit_mm_per_prompt: {audio: 0, image: 0, video: 0}
     # Codec decoding does not use Qwen4's million-position text context.
     max_model_len: 65536
-    gpu_memory_utilization: 0.05
+    # Code2Wav has no AR cache. Budget ~1.04 GiB on the 96 GB card.
+    gpu_memory_utilization: 0.011
     max_num_seqs: 2
     enforce_eager: true
     trust_remote_code: false

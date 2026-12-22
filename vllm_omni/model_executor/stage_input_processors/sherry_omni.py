@@ -84,9 +84,10 @@ def _handoff(manager, request, final, prefix):
     return OmniPayloadStruct(
         embed=EmbeddingsStruct(
             prefill=embedding[ids + delta],
-            tts_bos=embedding[config.tts_bos_token_id],
-            tts_eos=embedding[config.tts_eos_token_id],
-            tts_pad=embedding[config.tts_pad_token_id],
+            # Qwen3-Omni projects [batch, token, hidden] controls to [1, hidden].
+            tts_bos=embedding[config.tts_bos_token_id].view(1, 1, -1),
+            tts_eos=embedding[config.tts_eos_token_id].view(1, 1, -1),
+            tts_pad=embedding[config.tts_pad_token_id].view(1, 1, -1),
         ),
         ids=IdsStruct(all=ids + delta, prompt=ids),
         meta=meta,

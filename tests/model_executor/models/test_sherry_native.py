@@ -258,6 +258,8 @@ def test_snapshot_processor_and_speech():
     assert thinker2talker_async_chunk(manager, None, request) is None
     request.output_token_ids = tokenizer.encode("private</think>Hola, ")
     start = thinker2talker_async_chunk(manager, None, request)
+    for control in (start.embed.tts_bos, start.embed.tts_eos, start.embed.tts_pad):
+        assert control.shape == (1, 1, 2048)
     request.output_token_ids = tokenizer.encode("private</think>Hola, Cádiz<|im_end|>")
     end = thinker2talker_async_chunk(manager, None, request, is_finished=True)
     whole = thinker2talker_full_payload(manager, None, request)
