@@ -169,9 +169,9 @@ from vllm_omni.outputs.output_metadata import DiffusionMetadataMapping, Diffusio
 from vllm_omni.platforms import current_omni_platform
 from vllm_omni.utils.audio import audio_chunk_pcm_bytes, audio_chunk_sample_rate
 from vllm_omni.utils.speakers import (
+    chat_speaker,
     get_supported_speakers,
     set_prompt_speaker,
-    validate_requested_speaker,
 )
 
 logger = init_logger(__name__)
@@ -1271,8 +1271,7 @@ class OmniOpenAIServingChat(OpenAIServingChat, AudioMixin):
         await self._attach_minicpmo45_reference_audio(engine_prompt, request)
         await self._attach_ming3_reference_audio(engine_prompt, request)
 
-        speaker = getattr(request, "voice", None) or getattr(request, "speaker", None)
-        normalized = validate_requested_speaker(speaker, self._get_supported_speakers())
+        normalized = chat_speaker(request, self._get_supported_speakers())
         if normalized is not None:
             set_prompt_speaker(engine_prompt, normalized)
 

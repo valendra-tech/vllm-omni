@@ -81,6 +81,9 @@ def _handoff(manager, request, final, prefix):
         198,
     ]
     meta.prefill_holds_accept_hidden = True
+    # The Talker replaces the three assistant header tokens with nine rows
+    # including the selected speaker. Qwen4 prompt lengths cannot size this.
+    meta.next_stage_prompt_len = len(ids) - 3 + 9
     return OmniPayloadStruct(
         embed=EmbeddingsStruct(
             prefill=embedding[ids + delta],

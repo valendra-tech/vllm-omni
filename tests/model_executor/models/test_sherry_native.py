@@ -196,6 +196,20 @@ def test_pack_chat_template(tmp_path):
     assert "Reasoning effort is set to high." in high and high.endswith("<think>")
 
 
+def test_chat_audio_voice():
+    from vllm_omni.utils.speakers import chat_speaker
+
+    voices = {"alba", "dave"}
+    request = SimpleNamespace(audio={"voice": "Alba"})
+    assert chat_speaker(request, voices) == "alba"
+    assert chat_speaker(request, set()) is None
+    request.audio = SimpleNamespace(voice="unknown")
+    with pytest.raises(ValueError, match="Invalid speaker"):
+        chat_speaker(request, voices)
+    request.voice = "Dave"
+    assert chat_speaker(request, voices) == "dave"
+
+
 def test_native_engram_offload_reaches_only_thinker(tmp_path):
     from vllm_omni.config.config_factory import StageConfigFactory
     from vllm_omni.engine.arg_utils import _register_omni_hf_configs
@@ -258,6 +272,10 @@ def test_snapshot_processor_and_speech():
     assert thinker2talker_async_chunk(manager, None, request) is None
     request.output_token_ids = tokenizer.encode("private</think>Hola, ")
     start = thinker2talker_async_chunk(manager, None, request)
+    from vllm_omni.data_entry_keys import to_dict
+    from vllm_omni.model_executor.stage_input_processors.qwen3_omni import _compute_talker_prompt_ids_length
+
+    assert start.meta.next_stage_prompt_len == _compute_talker_prompt_ids_length(to_dict(start), device="cpu")
     for control in (start.embed.tts_bos, start.embed.tts_eos, start.embed.tts_pad):
         assert control.shape == (1, 1, 2048)
     request.output_token_ids = tokenizer.encode("private</think>Hola, Cádiz<|im_end|>")
