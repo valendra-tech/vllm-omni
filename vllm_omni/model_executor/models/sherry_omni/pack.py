@@ -48,6 +48,10 @@ CHAT_TEMPLATE = r"""
 
 
 def write_tokenizer(root: Path):
+    # Transformers reloads generation settings from disk after constructing
+    # the model. The raw outer config has only speech-vocabulary control IDs.
+    generation = {"bos_token_id": 248044, "eos_token_id": [248044, 248046], "pad_token_id": 248044}
+    (root / "generation_config.json").write_text(json.dumps(generation, indent=2))
     # Omni otherwise searches subfolders and picks the speech vocabulary.
     config = {
         "tokenizer_class": "PreTrainedTokenizerFast",

@@ -191,10 +191,12 @@ def test_snapshot_index_counts_tensor_bytes_once(tmp_path):
 
 def test_pack_chat_template(tmp_path):
     from jinja2 import Template
+    from transformers import GenerationConfig
 
     from vllm_omni.model_executor.models.sherry_omni.pack import write_tokenizer
 
     write_tokenizer(tmp_path)
+    assert GenerationConfig.from_pretrained(tmp_path).eos_token_id == [248044, 248046]
     template = Template((tmp_path / "chat_template.jinja").read_text())
     messages = [
         {"role": "user", "content": "Hola"},
