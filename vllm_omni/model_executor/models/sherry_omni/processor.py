@@ -100,6 +100,10 @@ class SherryProcessor(BaseMultiModalProcessor[SherryInfo]):
         }
 
     def _get_prompt_updates(self, mm_items, hf_processor_mm_kwargs, out_mm_kwargs):
+        # vLLM requests updates only for cache misses. Cached clips already
+        # carry their placeholder spans and have no fresh audio_lengths.
+        if not mm_items.get_count("audio", strict=False):
+            return []
         pad = self.info.get_tokenizer().convert_tokens_to_ids(AUDIO_PAD)
         if pad != 248076:
             raise ValueError("Unexpected Qwen4 audio pad")

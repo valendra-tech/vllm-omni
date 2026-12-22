@@ -336,6 +336,7 @@ def test_ple_config_is_local_to_backbone():
 def test_snapshot_processor_and_speech():
     import numpy as np
     from vllm.multimodal import MULTIMODAL_REGISTRY
+    from vllm.multimodal.cache import MultiModalProcessorOnlyCache
     from vllm.multimodal.processing.context import TimingContext
     from vllm.multimodal.processing.inputs import ProcessorInputs
 
@@ -367,11 +368,22 @@ def test_snapshot_processor_and_speech():
     assert reasoning_parser_for_chat(tokenizer, chat, {"reasoning_effort": "none"}) is None
     pad = tokenizer.convert_tokens_to_ids("<|audio_pad|>")
     assert pad == 248076
-    items = processor.info.get_data_parser().parse_mm_data(
-        {"audio": [np.zeros(16000, dtype=np.float32), np.zeros(32000, dtype=np.float32)]}
-    )
-    result = processor.apply(ProcessorInputs([12, pad, 23, pad, 34], items), TimingContext())
-    assert result["prompt_token_ids"] == [12] + [pad] * 7 + [23] + [pad] * 13 + [34]
+    short, long = np.zeros(16000, dtype=np.float32), np.zeros(32000, dtype=np.float32)
+
+    def expand(prompt, clips, cache=None):
+        items = processor.info.get_data_parser().parse_mm_data({"audio": clips})
+        result = processor.apply(ProcessorInputs(prompt, items, cache=cache), TimingContext())
+        return result["prompt_token_ids"]
+
+    prompt = [12, pad, 23, pad, 34]
+    expected = [12] + [pad] * 7 + [23] + [pad] * 13 + [34]
+    assert expand(prompt, [short, long]) == expected
+
+    # First reuse a single clip, then reuse both in a different order.
+    cache = MultiModalProcessorOnlyCache(model)
+    assert expand([12, pad], [short], cache) == [12] + [pad] * 7
+    assert expand(prompt, [short, long], cache) == expected
+    assert expand(prompt, [long, short], cache) == [12] + [pad] * 13 + [23] + [pad] * 7 + [34]
     manager = SimpleNamespace(_get_model_config=lambda: model, request_payload={})
     request = SimpleNamespace(
         prompt_token_ids=tokenizer.encode("<|im_start|>user\nHola<|im_end|>\n<|im_start|>assistant\n<think>"),
