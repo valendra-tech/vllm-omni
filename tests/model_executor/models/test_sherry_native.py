@@ -413,6 +413,21 @@ def test_silent_talker_is_request_local():
     torch.nn.Module.__init__(model)
     model.config = SimpleNamespace(talker_config=SimpleNamespace(codec_eos_token_id=3))
     model.model = SimpleNamespace(compute_logits=lambda x: x.clone())
+    # Async scheduling may start a decode row before the host observes EOS.
+    # A silent request has no text queue or projected TTS controls in either phase.
+    model.talker = torch.nn.Linear(4, 4)
+    model.talker.num_code_groups = 8
+    for prefill, count in [(True, 2), (False, 1)]:
+        batch = torch.ones(count + 1, 4)
+        _, embeds, updates = model.talker_preprocess(
+            torch.zeros(count, dtype=torch.long),
+            batch[:count],
+            meta={"no_speech": True},
+            _omni_is_prefill=prefill,
+        )
+        assert updates["meta"]["no_speech"] and "mtp_inputs" not in updates
+        torch.testing.assert_close(embeds, torch.zeros(count, 4))
+        torch.testing.assert_close(batch[count], torch.ones(4))
     logits = torch.tensor([[2.0, 1.0, 4.0, 0.0], [1.0, 2.0, 3.0, 0.0]])
     with model.mrv2_sampling_context(
         req_ids=["a", "b"],

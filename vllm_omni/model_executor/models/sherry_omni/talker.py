@@ -11,10 +11,14 @@ class SherryTalker(Qwen3OmniMoeForConditionalGeneration):
     mrv2_sampling_needs_runtime_info = True
     _silent_rows = ()
 
-    def talker_preprocess_prefill(self, input_ids, input_embeds, payload):
+    def talker_preprocess(self, input_ids, input_embeds, **payload):
         if payload.get("meta", {}).get("no_speech"):
-            return input_ids, input_embeds, {"meta": {"no_speech": True}}
-        return super().talker_preprocess_prefill(input_ids, input_embeds, payload)
+            # A decode can be scheduled before the host observes the stop
+            # token. Neither phase has text or codec frames to consume.
+            if input_embeds is None:
+                input_embeds = self.talker.embed_input_ids(input_ids)
+            return input_ids, input_embeds.zero_(), {"meta": {"no_speech": True}}
+        return super().talker_preprocess(input_ids, input_embeds, **payload)
 
     @contextmanager
     def mrv2_sampling_context(
