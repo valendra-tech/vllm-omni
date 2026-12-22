@@ -112,8 +112,22 @@ def _acoustic(cohere, alignment, projector, root):
     if len(selected) != 2034:
         raise ValueError("Incomplete S320 encoder or adapters")
     save_file(selected, root / "acoustic.safetensors")
-    shutil.copyfile(cohere / "processor_config.json", root / "processor_config.json")
+    frontend = json.loads((cohere / "processor_config.json").read_text())["feature_extractor"]
+    processor = {"processor_class": "SherryOmniProcessor", "feature_extractor": frontend}
+    (root / "processor_config.json").write_text(json.dumps(processor, indent=2))
     return cfg
+
+
+def write_index(root, index):
+    # Safetensors stores the header length as an unsigned little-endian u64.
+    # Count payload bytes without materializing the host n-gram table.
+    total = 0
+    for name in set(index.values()):
+        path = root / name
+        with path.open("rb") as stream:
+            total += path.stat().st_size - 8 - int.from_bytes(stream.read(8), "little")
+    manifest = {"metadata": {"total_size": total}, "weight_map": index}
+    (root / "model.safetensors.index.json").write_text(json.dumps(manifest, indent=2))
 
 
 def pack(args):
@@ -157,7 +171,7 @@ def pack(args):
                     raise ValueError("Overlapping component weights")
                 index.update(dict.fromkeys(shard.keys(), name))
         (root / "config.json").write_text(json.dumps(config, indent=2))
-        (root / "model.safetensors.index.json").write_text(json.dumps({"weight_map": index}, indent=2))
+        write_index(root, index)
         checksums = {}
         for path in sorted(root.rglob("*")):
             if path.is_file():

@@ -177,6 +177,18 @@ def test_hidden_reasoning_at_prompt_boundary():
     assert answer_text("assistant\n<think>", "private</think>Hola") == "<think>private</think>Hola"
 
 
+def test_snapshot_index_counts_tensor_bytes_once(tmp_path):
+    import json
+
+    from safetensors.torch import save_file
+
+    from vllm_omni.model_executor.models.sherry_omni.pack import write_index
+
+    save_file({"x": torch.zeros(3), "y": torch.ones(5, dtype=torch.int64)}, tmp_path / "weights.safetensors")
+    write_index(tmp_path, {"x": "weights.safetensors", "y": "weights.safetensors"})
+    assert json.loads((tmp_path / "model.safetensors.index.json").read_text())["metadata"]["total_size"] == 52
+
+
 def test_pack_chat_template(tmp_path):
     from jinja2 import Template
 
